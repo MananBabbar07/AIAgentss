@@ -11,11 +11,12 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+from pathlib import Path
 from typing import Any, Dict, List
 
 from dotenv import load_dotenv
 
-from agent import DEFAULT_MODEL, GroqSearchAgent
+from agent import DEFAULT_MODEL, GroqSearchAgent, TOOL_SCHEMAS
 
 load_dotenv()
 
@@ -40,18 +41,22 @@ def _print_event(event: Dict[str, Any]) -> None:
         print(f"  {CYAN}⚡ [{event['name']}]{RESET} {DIM}({args_str}){RESET}")
     elif etype == "tool_end":
         result = event.get("result") or {}
+        elapsed = event.get("elapsed_ms")
+        timing = f" {DIM}({elapsed}ms){RESET}" if elapsed is not None else ""
         if isinstance(result, dict) and result.get("error"):
-            print(f"  {RED}   ✗ {result['error']}{RESET}")
+            print(f"  {RED}   ✗ {result['error']}{timing}{RESET}")
         elif isinstance(result, dict) and "results" in result:
-            print(f"  {GREEN}   ✓ {len(result['results'])} results{RESET}")
+            print(f"  {GREEN}   ✓ {len(result['results'])} results{timing}{RESET}")
         else:
-            print(f"  {GREEN}   ✓ done{RESET}")
+            print(f"  {GREEN}   ✓ done{timing}{RESET}")
 
 
-def _run_turn(agent: GroqSearchAgent, query: str, history: List[Dict[str, str]]) -> None:
+def _run_turn(agent: GroqSearchAgent, query: str, history: List[Dict[str, str]]) -> str:
     print()
     out = agent.run(query, history=history, on_event=_print_event)
-    print(f"\n{BOLD}Agent:{RESET}\n{out['answer']}\n")
+    total_ms = out.get("total_ms")
+    meta = f" {DIM}({total_ms}ms, {out.get('steps', 1)} steps){RESET}" if total_ms is not None else ""
+    print(f"\n{BOLD}Agent:{RESET}{meta}\n{out['answer']}\n")
     sources = out.get("sources") or []
     if sources:
         print(f"{DIM}Sources:{RESET}")
@@ -61,6 +66,7 @@ def _run_turn(agent: GroqSearchAgent, query: str, history: List[Dict[str, str]])
     if not out.get("error"):
         history.append({"role": "user", "content": query})
         history.append({"role": "assistant", "content": out["answer"]})
+    return out["answer"]
 
 
 def main() -> None:
@@ -96,10 +102,10 @@ def main() -> None:
         _run_turn(agent, " ".join(args.query), history)
         return
 
-    print(f"{BOLD}{CYAN}Groq OmniSearch AI Agent{RESET} {DIM}(model: {agent.model}){RESET}")
-    print(f"{DIM}Tools: web, wikipedia, webpage reader, news, arxiv, github, stocks, weather, math, clock{RESET}")
-    print(f"{DIM}Type 'clear' to reset chat or 'exit' to quit.{RESET}\n")
+    print(f"{BOLD}{CYAN}Groq OmniSearch AI Agent{RESET} {DIM}(model: {agent.model}, {len(TOOL_SCHEMAS)} tools){RESET}")
+    print(f"{DIM}Commands: /tools | /model <id> | /save <file.md> | clear | exit{RESET}\n")
 
+    last_answer = ""
     while True:
         try:
             user_input = input(f"{BOLD}You:{RESET} ").strip()
@@ -113,9 +119,30 @@ def main() -> None:
             break
         if user_input.lower() == "clear":
             history.clear()
+            last_answer = ""
             print(f"{DIM}Conversation cleared.{RESET}\n")
             continue
-        _run_turn(agent, user_input, history)
+        if user_input.lower() == "/tools":
+            for t in TOOL_SCHEMAS:
+                fn = t["function"]
+                print(f"  {CYAN}{fn['name']}{RESET}: {DIM}{fn['description']}{RESET}")
+            print()
+            continue
+        if user_input.lower().startswith("/model "):
+            new_model = user_input[7:].strip()
+            if new_model:
+                agent.model = new_model
+                print(f"{GREEN}Switched model to:{RESET} {new_model}\n")
+            continue
+        if user_input.lower().startswith("/save"):
+            target = user_input[5:].strip() or "answer.md"
+            if not last_answer:
+                print(f"{YELLOW}No answer to save yet.{RESET}\n")
+            else:
+                Path(target).write_text(last_answer, encoding="utf-8")
+                print(f"{GREEN}Saved last answer to {target}{RESET}\n")
+            continue
+        last_answer = _run_turn(agent, user_input, history)
 
 
 if __name__ == "__main__":
