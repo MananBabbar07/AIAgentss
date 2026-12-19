@@ -144,6 +144,16 @@
     .md blockquote { border-left: 3px solid var(--accent); padding-left: 12px; color: var(--muted); margin: 8px 0; }
 
     .sources { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border); }
+    .msg-footer {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      margin-top: 10px; padding-top: 8px; border-top: 1px solid rgba(255,255,255,0.06);
+      font-size: 11px; color: var(--muted);
+    }
+    .mini-btn {
+      background: transparent; border: 1px solid var(--border); color: var(--muted);
+      border-radius: 6px; padding: 3px 8px; font-size: 11px; cursor: pointer;
+    }
+    .mini-btn:hover { border-color: var(--accent-2); color: var(--text); }
     .source-chip {
       font-size: 11.5px; color: var(--text); background: var(--panel-2); border: 1px solid var(--border);
       padding: 4px 9px; border-radius: 999px; text-decoration: none; max-width: 260px;
@@ -182,7 +192,10 @@
       </div>
     </div>
 
-    <button class="btn" id="newChatBtn" type="button">+ New Chat</button>
+    <div style="display:flex;gap:8px;">
+      <button class="btn" id="newChatBtn" type="button" style="flex:1;">+ New Chat</button>
+      <button class="btn" id="exportBtn" type="button" title="Export chat as Markdown">Export</button>
+    </div>
 
     <div class="section-title">Configuration</div>
     <div class="field">
@@ -204,7 +217,7 @@
     <header>
       <div style="display:flex;align-items:center;gap:10px;">
         <button class="btn menu-toggle" id="menuToggle" type="button">☰</button>
-        <strong style="font-size:14px;">Web · Wikipedia · News · ArXiv · GitHub · Everything Search</strong>
+        <strong style="font-size:14px;">Web · Wikipedia · News · ArXiv · GitHub · HN · Reddit · Everything</strong>
       </div>
       <div class="model-pill" id="modelPill">llama-3.3-70b-versatile</div>
     </header>
@@ -231,6 +244,12 @@
           </button>
           <button class="suggestion" data-q="Look up NVDA stock price and recent news about NVIDIA.">
             Stock + News combo<span>Multi-tool research example</span>
+          </button>
+          <button class="suggestion" data-q="Search Hacker News for opinions on Groq and compare with recent web results.">
+            Hacker News buzz<span>Developer discussions via Algolia API</span>
+          </button>
+          <button class="suggestion" data-q="Convert 250 USD to INR and EUR using live exchange rates.">
+            Live currency converter<span>Frankfurter FX API</span>
           </button>
         </div>
       </div>
@@ -282,6 +301,18 @@
       messagesEl.innerHTML = "";
       messagesEl.appendChild(emptyState);
       emptyState.style.display = "block";
+    });
+
+    document.getElementById("exportBtn").addEventListener("click", () => {
+      if (!history.length) return;
+      const md = history.map(m => `## ${m.role === "user" ? "You" : "OmniSearch Agent"}\n\n${m.content}`).join("\n\n---\n\n");
+      const blob = new Blob([md], { type: "text/markdown;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "omnisearch-chat.md";
+      a.click();
+      URL.revokeObjectURL(url);
     });
 
     document.querySelectorAll(".suggestion").forEach(btn => {
@@ -508,15 +539,16 @@
                 const meta = det.querySelector(".tc-meta");
                 const body = det.querySelector(".tc-body");
                 const result = ev.result || {};
+                const ms = ev.elapsed_ms != null ? ` · ${ev.elapsed_ms}ms` : "";
                 if (result.error) {
                   dot.className = "dot err";
-                  meta.textContent = "error";
+                  meta.textContent = `error${ms}`;
                 } else if (Array.isArray(result.results)) {
                   dot.className = "dot ok";
-                  meta.textContent = `${result.results.length} results`;
+                  meta.textContent = `${result.results.length} results${ms}`;
                 } else {
                   dot.className = "dot ok";
-                  meta.textContent = "done";
+                  meta.textContent = `done${ms}`;
                 }
                 body.textContent = JSON.stringify(result, null, 2);
               }
@@ -536,6 +568,28 @@
                 });
                 bubble.appendChild(srcDiv);
               }
+              const footer = document.createElement("div");
+              footer.className = "msg-footer";
+              const info = document.createElement("span");
+              const timing = ev.total_ms != null ? `${(ev.total_ms / 1000).toFixed(2)}s` : "";
+              const steps = ev.steps ? `${ev.steps} step${ev.steps > 1 ? "s" : ""}` : "";
+              info.textContent = [ev.model, steps, timing].filter(Boolean).join(" · ");
+              const copyBtn = document.createElement("button");
+              copyBtn.type = "button";
+              copyBtn.className = "mini-btn";
+              copyBtn.textContent = "Copy";
+              copyBtn.addEventListener("click", async () => {
+                try {
+                  await navigator.clipboard.writeText(ev.content || "");
+                  copyBtn.textContent = "Copied!";
+                  setTimeout(() => (copyBtn.textContent = "Copy"), 1500);
+                } catch {
+                  copyBtn.textContent = "Failed";
+                }
+              });
+              footer.appendChild(info);
+              footer.appendChild(copyBtn);
+              bubble.appendChild(footer);
               history.push({ role: "user", content: text });
               history.push({ role: "assistant", content: ev.content });
               messagesEl.scrollTop = messagesEl.scrollHeight;
