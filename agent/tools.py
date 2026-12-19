@@ -523,6 +523,140 @@ def weather(location: str) -> Dict[str, Any]:
         return {"location": location, "error": f"Weather lookup failed: {exc}"}
 
 
+def dictionary_define(word: str) -> Dict[str, Any]:
+    """Look up English word definitions, phonetics, examples, and synonyms."""
+    word = (word or "").strip().lower()
+    if not word:
+        return {"error": "Empty word."}
+    try:
+        resp = _http_get(f"https://api.dictionaryapi.dev/api/v2/entries/en/{quote_plus(word)}")
+        entries = resp.json()
+        if not isinstance(entries, list) or not entries:
+            return {"word": word, "error": f"No definition found for '{word}'."}
+        entry = entries[0]
+        meanings = []
+        for m in entry.get("meanings", [])[:4]:
+            defs = [
+                {
+                    "definition": d.get("definition", ""),
+                    "example": d.get("example", ""),
+                }
+                for d in m.get("definitions", [])[:3]
+            ]
+            meanings.append(
+                {
+                    "part_of_speech": m.get("partOfSpeech", ""),
+                    "definitions": defs,
+                    "synonyms": (m.get("synonyms") or [])[:6],
+                }
+            )
+        return {
+            "word": entry.get("word", word),
+            "phonetic": entry.get("phonetic", ""),
+            "meanings": meanings,
+            "url": f"https://en.wiktionary.org/wiki/{quote_plus(word)}",
+        }
+    except Exception as exc:
+        return {"word": word, "error": f"Dictionary lookup failed: {exc}"}
+
+
+def hackernews_search(query: str, max_results: int = 6) -> Dict[str, Any]:
+    """Search Hacker News stories and discussions via Algolia API (no key needed)."""
+    query = (query or "").strip()
+    if not query:
+        return {"error": "Empty Hacker News query."}
+    max_results = max(1, min(int(max_results or 6), 12))
+    try:
+        resp = _http_get(
+            "https://hn.algolia.com/api/v1/search",
+            params={"query": query, "tags": "story", "hitsPerPage": max_results},
+        )
+        hits = resp.json().get("hits", [])
+        results = [
+            {
+                "title": h.get("title") or "",
+                "points": h.get("points") or 0,
+                "comments": h.get("num_comments") or 0,
+                "author": h.get("author") or "",
+                "created_at": (h.get("created_at") or "")[:10],
+                "url": h.get("url") or f"https://news.ycombinator.com/item?id={h.get('objectID')}",
+                "hn_discussion": f"https://news.ycombinator.com/item?id={h.get('objectID')}",
+            }
+            for h in hits[:max_results]
+        ]
+        return {"query": query, "results": results}
+    except Exception as exc:
+        return {"query": query, "error": f"Hacker News search failed: {exc}"}
+
+
+def reddit_search(query: str, subreddit: Optional[str] = None, max_results: int = 6) -> Dict[str, Any]:
+    """Search Reddit posts via public JSON endpoint (no API key needed)."""
+    query = (query or "").strip()
+    if not query:
+        return {"error": "Empty Reddit query."}
+    max_results = max(1, min(int(max_results or 6), 10))
+    sub = (subreddit or "").strip().lstrip("r/").strip("/")
+    endpoint = f"https://www.reddit.com/r/{quote_plus(sub)}/search.json" if sub else "https://www.reddit.com/search.json"
+    params: Dict[str, Any] = {"q": query, "limit": max_results, "sort": "relevance"}
+    if sub:
+        params["restrict_sr"] = 1
+    try:
+        resp = _http_get(endpoint, params=params, headers={"User-Agent": USER_AGENT})
+        children = resp.json().get("data", {}).get("children", [])
+        results = []
+        for child in children[:max_results]:
+            post = child.get("data", {})
+            permalink = post.get("permalink", "")
+            results.append(
+                {
+                    "title": post.get("title", ""),
+                    "subreddit": f"r/{post.get('subreddit', '')}",
+                    "score": post.get("score", 0),
+                    "comments": post.get("num_comments", 0),
+                    "snippet": _truncate(post.get("selftext", ""), 300),
+                    "url": f"https://www.reddit.com{permalink}" if permalink else post.get("url", ""),
+                }
+            )
+        return {"query": query, "subreddit": sub or "all", "results": results}
+    except Exception as exc:
+        return {"query": query, "error": f"Reddit search failed: {exc}"}
+
+
+def currency_convert(amount: float, from_currency: str, to_currency: str) -> Dict[str, Any]:
+    """Convert currency using live exchange rates from Frankfurter API (no key needed)."""
+    src = (from_currency or "").strip().upper()
+    dst = (to_currency or "").strip().upper()
+    if not src or not dst:
+        return {"error": "Both from_currency and to_currency are required (e.g. USD, EUR, INR)."}
+    try:
+        amt = float(amount)
+    except (TypeError, ValueError):
+        return {"error": f"Invalid amount: {amount}"}
+    if src == dst:
+        return {"amount": amt, "from": src, "to": dst, "converted": amt, "rate": 1.0}
+    try:
+        resp = _http_get(
+            "https://api.frankfurter.app/latest",
+            params={"amount": amt, "from": src, "to": dst},
+        )
+        data = resp.json()
+        rates = data.get("rates", {})
+        if dst not in rates:
+            return {"error": f"Currency '{dst}' not supported."}
+        converted = round(float(rates[dst]), 4)
+        rate = round(converted / amt, 6) if amt else None
+        return {
+            "amount": amt,
+            "from": src,
+            "to": dst,
+            "converted": converted,
+            "rate": rate,
+            "date": data.get("date", ""),
+        }
+    except Exception as exc:
+        return {"error": f"Currency conversion failed: {exc}"}
+
+
 # Safe AST evaluator for calculator
 _ALLOWED_BIN_OPS = {
     ast.Add: operator.add,
@@ -611,6 +745,10 @@ TOOL_FUNCTIONS: Dict[str, Callable[..., Dict[str, Any]]] = {
     "news_search": news_search,
     "arxiv_search": arxiv_search,
     "github_search": github_search,
+    "hackernews_search": hackernews_search,
+    "reddit_search": reddit_search,
+    "dictionary_define": dictionary_define,
+    "currency_convert": currency_convert,
     "stock_info": stock_info,
     "weather": weather,
     "calculator": calculator,
@@ -720,6 +858,67 @@ TOOL_SCHEMAS: List[Dict[str, Any]] = [
                     "max_results": {"type": "integer", "description": "Number of repos (1-10).", "default": 5},
                 },
                 "required": ["query"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "hackernews_search",
+            "description": "Search Hacker News stories, tech launches, and developer discussions.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "Topic or keywords to search on Hacker News."},
+                    "max_results": {"type": "integer", "description": "Number of stories (1-12).", "default": 6},
+                },
+                "required": ["query"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "reddit_search",
+            "description": "Search Reddit posts for real-world user opinions, reviews, and troubleshooting threads.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "Search query."},
+                    "subreddit": {"type": "string", "description": "Optional subreddit name without r/ (e.g. LocalLLaMA)."},
+                    "max_results": {"type": "integer", "description": "Number of posts (1-10).", "default": 6},
+                },
+                "required": ["query"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "dictionary_define",
+            "description": "Look up English word definitions, phonetics, usage examples, and synonyms.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "word": {"type": "string", "description": "Word to define."},
+                },
+                "required": ["word"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "currency_convert",
+            "description": "Convert an amount between currencies using live exchange rates (e.g. USD to INR, EUR to GBP).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "amount": {"type": "number", "description": "Amount to convert."},
+                    "from_currency": {"type": "string", "description": "3-letter source currency code (e.g. USD)."},
+                    "to_currency": {"type": "string", "description": "3-letter target currency code (e.g. INR)."},
+                },
+                "required": ["amount", "from_currency", "to_currency"],
             },
         },
     },
