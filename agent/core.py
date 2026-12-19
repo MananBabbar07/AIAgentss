@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from datetime import datetime
 from typing import Any, Callable, Dict, Generator, List, Optional
 
@@ -30,6 +31,10 @@ You have access to live tools for:
 - `news_search`: find recent headlines via Google News
 - `arxiv_search`: search scientific papers on ArXiv
 - `github_search`: find open-source repos on GitHub
+- `hackernews_search`: search Hacker News discussions & tech news
+- `reddit_search`: search Reddit threads for opinions, reviews & troubleshooting
+- `dictionary_define`: English word definitions, phonetics & synonyms
+- `currency_convert`: live foreign exchange conversion (USD, EUR, INR, etc.)
 - `stock_info`: check live/recent stock & crypto prices
 - `weather`: check current weather & 3-day forecast
 - `calculator`: exact math calculations
@@ -91,6 +96,31 @@ class GroqSearchAgent:
         messages.append({"role": "user", "content": user_query})
         return messages
 
+    def _call_groq_with_retry(self, messages: List[Dict[str, Any]], use_tools: bool = True) -> Any:
+        """Call Groq with brief exponential backoff on rate-limit (429) responses."""
+        kwargs: Dict[str, Any] = {
+            "model": self.model,
+            "messages": messages,
+            "temperature": self.temperature,
+            "max_tokens": 2048,
+        }
+        if use_tools:
+            kwargs["tools"] = TOOL_SCHEMAS
+            kwargs["tool_choice"] = "auto"
+
+        last_exc: Optional[Exception] = None
+        for attempt in range(3):
+            try:
+                return self.client.chat.completions.create(**kwargs)
+            except Exception as exc:
+                last_exc = exc
+                msg = str(exc).lower()
+                if ("429" in msg or "rate limit" in msg) and attempt < 2:
+                    time.sleep(1.5 * (2 ** attempt))
+                    continue
+                raise
+        raise last_exc  # pragma: no cover
+
     def run_stream(
         self,
         user_query: str,
@@ -100,18 +130,12 @@ class GroqSearchAgent:
         messages = self._build_messages(user_query, history)
         sources: List[Dict[str, str]] = []
         seen_urls = set()
+        t_start = time.perf_counter()
 
         for step in range(1, self.max_steps + 1):
             yield {"type": "step", "step": step, "model": self.model}
             try:
-                response = self.client.chat.completions.create(
-                    model=self.model,
-                    messages=messages,
-                    tools=TOOL_SCHEMAS,
-                    tool_choice="auto",
-                    temperature=self.temperature,
-                    max_tokens=2048,
-                )
+                response = self._call_groq_with_retry(messages, use_tools=True)
             except Exception as exc:
                 yield {"type": "error", "error": str(exc)}
                 return
@@ -127,6 +151,7 @@ class GroqSearchAgent:
                     "sources": sources,
                     "steps": step,
                     "model": self.model,
+                    "total_ms": int((time.perf_counter() - t_start) * 1000),
                 }
                 return
 
@@ -165,7 +190,9 @@ class GroqSearchAgent:
                     "step": step,
                 }
 
+                tool_t0 = time.perf_counter()
                 result = execute_tool(name, raw_args)
+                elapsed_ms = int((time.perf_counter() - tool_t0) * 1000)
                 _collect_sources(result, sources, seen_urls)
 
                 yield {
@@ -174,6 +201,7 @@ class GroqSearchAgent:
                     "name": name,
                     "args": parsed_args,
                     "result": result,
+                    "elapsed_ms": elapsed_ms,
                     "step": step,
                 }
 
@@ -192,17 +220,15 @@ class GroqSearchAgent:
 
         # Max steps reached: force a final summary without tools
         try:
-            final_resp = self.client.chat.completions.create(
-                model=self.model,
-                messages=messages
+            final_resp = self._call_groq_with_retry(
+                messages
                 + [
                     {
                         "role": "user",
                         "content": "Summarize the best answer you can using the tool results gathered so far, with citations.",
                     }
                 ],
-                temperature=self.temperature,
-                max_tokens=2048,
+                use_tools=False,
             )
             yield {
                 "type": "answer",
@@ -210,6 +236,7 @@ class GroqSearchAgent:
                 "sources": sources,
                 "steps": self.max_steps,
                 "model": self.model,
+                "total_ms": int((time.perf_counter() - t_start) * 1000),
             }
         except Exception as exc:
             yield {"type": "error", "error": str(exc)}
@@ -233,6 +260,7 @@ class GroqSearchAgent:
                     "sources": event["sources"],
                     "steps": event["steps"],
                     "model": event["model"],
+                    "total_ms": event.get("total_ms"),
                     "trace": trace,
                 }
             elif event["type"] == "error":
