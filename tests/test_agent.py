@@ -126,6 +126,81 @@ def test_news_search_mocked():
     assert out["results"][0]["source"] == "Tech Daily"
 
 
+def test_dictionary_define_mocked():
+    mock_resp = MagicMock()
+    mock_resp.json.return_value = [
+        {
+            "word": "ephemeral",
+            "phonetic": "/ɪˈfɛmərəl/",
+            "meanings": [
+                {
+                    "partOfSpeech": "adjective",
+                    "definitions": [{"definition": "Lasting for a very short time.", "example": "ephemeral trends"}],
+                    "synonyms": ["transient"],
+                }
+            ],
+        }
+    ]
+    with patch("agent.tools._http_get", return_value=mock_resp):
+        out = execute_tool("dictionary_define", {"word": "ephemeral"})
+    assert out["word"] == "ephemeral"
+    assert out["meanings"][0]["part_of_speech"] == "adjective"
+
+
+def test_hackernews_search_mocked():
+    mock_resp = MagicMock()
+    mock_resp.json.return_value = {
+        "hits": [
+            {
+                "objectID": "12345",
+                "title": "Show HN: Groq OmniSearch",
+                "points": 210,
+                "num_comments": 45,
+                "author": "dev",
+                "created_at": "2026-12-19T10:00:00Z",
+                "url": "https://example.com/hn",
+            }
+        ]
+    }
+    with patch("agent.tools._http_get", return_value=mock_resp):
+        out = execute_tool("hackernews_search", {"query": "groq"})
+    assert len(out["results"]) == 1
+    assert out["results"][0]["points"] == 210
+
+
+def test_reddit_search_mocked():
+    mock_resp = MagicMock()
+    mock_resp.json.return_value = {
+        "data": {
+            "children": [
+                {
+                    "data": {
+                        "title": "Best Groq models for agents?",
+                        "subreddit": "LocalLLaMA",
+                        "score": 88,
+                        "num_comments": 19,
+                        "selftext": "Llama 3.3 70B is great for tool calling.",
+                        "permalink": "/r/LocalLLaMA/comments/abc/best_groq/",
+                    }
+                }
+            ]
+        }
+    }
+    with patch("agent.tools._http_get", return_value=mock_resp):
+        out = execute_tool("reddit_search", {"query": "groq", "subreddit": "LocalLLaMA"})
+    assert len(out["results"]) == 1
+    assert out["results"][0]["subreddit"] == "r/LocalLLaMA"
+
+
+def test_currency_convert_mocked():
+    mock_resp = MagicMock()
+    mock_resp.json.return_value = {"date": "2026-12-19", "rates": {"INR": 8450.0}}
+    with patch("agent.tools._http_get", return_value=mock_resp):
+        out = execute_tool("currency_convert", {"amount": 100, "from_currency": "USD", "to_currency": "INR"})
+    assert out["converted"] == 8450.0
+    assert out["rate"] == 84.5
+
+
 def test_agent_multi_step_tool_loop_mocked():
     tc = SimpleNamespace(
         id="call_1",
@@ -149,8 +224,9 @@ def test_agent_multi_step_tool_loop_mocked():
 
     assert result["answer"] == "The answer is 42."
     assert result["steps"] == 2
+    assert isinstance(result["total_ms"], int)
     assert any(e["type"] == "tool_start" and e["name"] == "calculator" for e in events)
-    assert any(e["type"] == "tool_end" and e["result"]["result"] == 42 for e in events)
+    assert any(e["type"] == "tool_end" and e["result"]["result"] == 42 and isinstance(e["elapsed_ms"], int) for e in events)
 
 
 def test_fastapi_endpoints():
